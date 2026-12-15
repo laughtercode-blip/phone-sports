@@ -155,7 +155,7 @@ input{width:100%;border:2px solid var(--soft);background:var(--soft);border-radi
 .wide{width:100%;min-height:60px;font-size:20px;margin-top:18px}
 </style>
 <section class="view" id="pJoin">
-  <h1>참가하기</h1>
+  <h1>참가하기</h1><div class="mute">v3</div>
   <label for="jCode">방 코드</label><input id="jCode" class="code" inputmode="numeric" maxlength="4" autocomplete="off">
   <label for="jName">내 이름</label><input id="jName" maxlength="8" placeholder="예: 지우">
   <button class="wide" id="jGo">입장!</button>
@@ -217,7 +217,7 @@ const GAMES={
  react:{name:'반응속도 대결',how:'반응 · 5판 팀 평균',dur:26,type:'react',unit:'ms'}
 };
 const qs=new URLSearchParams(location.search);
-const BROKERS=qs.get('broker')?[qs.get('broker')]:['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'];
+const BROKERS=qs.get('broker')?qs.get('broker').split(','):['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'];
 const PFX='phonesports-live-26/';
 const T=code=>PFX+code+'/';
 const rid=()=>Math.random().toString(36).slice(2,10);
@@ -235,7 +235,7 @@ function rngFrom(seed){let s=seed>>>0;return()=>{s=s+0x6D2B79F5|0;let t=Math.imu
 function reactPlan(seed){const r=rngFrom(seed);return[...Array(5)].map((_,i)=>{const st=500+i*5000;return{st,green:st+1500+r()*2500,end:st+5000}})}
 
 // ======================================================= HOST
-const H={c:null,b:0,code:'',players:new Map(),teamsN:2,scores:[0,0,0,0,0,0],game:null,phase:'lobby',t0:0,seed:0,timer:null};
+const H={cs:[],b:0,code:'',players:new Map(),teamsN:2,scores:[0,0,0,0,0,0],game:null,phase:'lobby',t0:0,seed:0,timer:null};
 try{const s=JSON.parse(localStorage.getItem('psl.host')||'{}');if(s.scores)H.scores=s.scores;if(s.teamsN)H.teamsN=s.teamsN}catch(e){}
 const hsave=()=>{try{localStorage.setItem('psl.host',JSON.stringify({scores:H.scores,teamsN:H.teamsN}))}catch(e){}};
 
@@ -244,14 +244,15 @@ async function startHost(){
  H.code=String(1000+Math.floor(Math.random()*9000));
  $('#hCode').textContent=H.code;$('#hStatus').textContent='연결 준비 중…';renderLobby();
  if(typeof mqtt==='undefined'){$('#hStatus').textContent='연결 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';return}
- let c=null;
- for(let i=0;i<BROKERS.length&&!c;i++){try{c=await mconnect(i,{clientId:'h'+H.code+rid()});H.b=i}catch(e){}}
- if(!c){$('#hStatus').textContent='중계 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';return}
- H.c=c;
- const ready=()=>{c.subscribe(T(H.code)+'s',{qos:1},err=>{$('#hStatus').textContent=err?'구독 실패 — 새로고침해 주세요':'참가자를 기다리는 중'})};
- ready();c.on('connect',ready);
- c.on('offline',()=>{$('#hStatus').textContent='인터넷 연결이 끊겨 다시 연결 중…'});
- c.on('message',(tp,p)=>{const d=jparse(p);if(d)hData(d)});
+ const rs=await Promise.all(BROKERS.map((_,i)=>mconnect(i,{clientId:'h'+H.code+rid()}).catch(()=>null)));
+ H.cs=rs;H.b=rs.findIndex(x=>x);
+ if(H.b<0){$('#hStatus').textContent='중계 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';return}
+ const stat=()=>{const n=H.cs.filter(c=>c&&c.connected).length;$('#hStatus').textContent=n?'참가자를 기다리는 중 (서버 '+n+'/'+BROKERS.length+' 연결 · v3)':'인터넷 연결이 끊겨 다시 연결 중…'};
+ H.cs.forEach((c,i)=>{if(!c)return;
+  const ready=()=>{c.subscribe(T(H.code)+'s',{qos:1},()=>stat())};
+  ready();c.on('connect',ready);c.on('offline',stat);
+  c.on('message',(tp,p)=>{const d=jparse(p);if(d)hData(d,i)});
+ });
  clearInterval(H.hb);H.hb=setInterval(()=>{let ch=false;const now=Date.now();for(const pl of H.players.values()){const on=now-pl.seen<10000;if(on!==pl.online){pl.online=on;ch=true}}if(ch&&H.phase==='lobby')renderLobby()},2000);
  drawQR();
 }
@@ -261,16 +262,17 @@ function drawQR(){
  try{const q=qrcode(0,'M');q.addData(url);q.make();$('#qr').innerHTML=q.createSvgTag({cellSize:8,margin:2,scalable:true})}catch(e){$('#qr').textContent='QR을 만들 수 없어요. 방 코드를 입력하게 해주세요.'}
 }
 function teamCounts(){const c=Array(H.teamsN).fill(0);for(const p of H.players.values())if(p.online&&p.team<H.teamsN)c[p.team]++;return c}
-function send(pl,m){try{H.c&&H.c.publish(T(H.code)+'c/'+pl.id,JSON.stringify(m),{qos:1})}catch(e){}}
-function bcast(m){try{H.c&&H.c.publish(T(H.code)+'h',JSON.stringify(m),{qos:1})}catch(e){}}
+function send(pl,m){const c=H.cs[pl.bi]||H.cs[H.b];try{c&&c.publish(T(H.code)+'c/'+pl.id,JSON.stringify(m),{qos:1})}catch(e){}}
+function bcast(m){const j=JSON.stringify(m);H.cs.forEach(c=>{try{c&&c.publish(T(H.code)+'h',j,{qos:1})}catch(e){}})}
 function tellTeam(pl){send(pl,{t:'team',team:pl.team,teamsN:H.teamsN})}
-function hData(d){
+function hData(d,bi){
  if(!d||typeof d!=='object'||typeof d.from!=='string')return;
  const id=d.from.replace(/[^a-z0-9]/gi,'').slice(0,20);if(!id)return;
+ const ex=H.players.get(id);if(ex)ex.bi=bi;
  if(d.t==='hello'){
   const name=String(d.name||'참가자').slice(0,8);
   let pl=H.players.get(id);
-  if(!pl){const c=teamCounts();let t=Number.isInteger(d.team)&&d.team>=0&&d.team<H.teamsN?d.team:c.indexOf(Math.min(...c));pl={id,name,team:t,score:null,v:0,done:null,inGame:false};H.players.set(id,pl)}
+  if(!pl){const c=teamCounts();let t=Number.isInteger(d.team)&&d.team>=0&&d.team<H.teamsN?d.team:c.indexOf(Math.min(...c));pl={id,name,team:t,score:null,v:0,done:null,inGame:false,bi};H.players.set(id,pl)}
   pl.seen=Date.now();pl.online=true;pl.name=name;if(pl.team>=H.teamsN)pl.team=0;
   tellTeam(pl);if(H.phase==='lobby')renderLobby();return;
  }
@@ -279,8 +281,8 @@ function hData(d){
  if(d.t==='bye'){pl.online=false;pl.seen=0;if(H.phase==='lobby')renderLobby();return}
  if(!pl.online){pl.online=true;if(H.phase==='lobby')renderLobby()}
  if(d.t==='team'&&H.phase==='lobby'){const t=+d.team;if(t>=0&&t<H.teamsN){pl.team=t;tellTeam(pl);renderLobby()}}
- if(d.t==='p'&&H.phase==='play'&&pl.inGame){const v=+d.v;if(isFinite(v))pl.v=v}
- if(d.t==='done'&&H.phase==='play'&&pl.inGame&&pl.done==null){const s=+d.s;if(isFinite(s)){pl.done=s;if(GAMES[H.game].type==='race')pl.v=1}}
+ if(d.t==='p'&&(H.phase==='play'||H.phase==='ending')&&pl.inGame){const v=+d.v;if(isFinite(v))pl.v=v}
+ if(d.t==='done'&&(H.phase==='play'||H.phase==='ending')&&pl.inGame&&pl.done==null){const s=+d.s;if(isFinite(s)){pl.done=s;if(GAMES[H.game].type==='race')pl.v=1}}
 }
 function renderLobby(){
  $('#tN').textContent=H.teamsN;
@@ -337,9 +339,9 @@ function hTick(){
 }
 $('#pStop').onclick=()=>{if(H.phase==='play'||H.phase==='count')hEnd()};
 function hEnd(){
- clearInterval(H.timer);$('#hCd').classList.remove('on');const G=GAMES[H.game];H.phase='result';
+ clearInterval(H.timer);$('#hCd').classList.remove('on');const G=GAMES[H.game];H.phase='ending';
  bcast({t:'end'});
- setTimeout(()=>{
+ setTimeout(()=>{H.phase='result';
   const st=teamStats();
   if(G.type==='race')st.sort((a,b)=>(a.fin??1e9)-(b.fin??1e9)||b.frac-a.frac);
   else if(G.type==='count')st.sort((a,b)=>b.val-a.val);else st.sort((a,b)=>a.val-b.val);
@@ -354,7 +356,7 @@ function hEnd(){
   const rankOf=Object.fromEntries(st.map((o,k)=>[o.i,k+1]));
   ind.forEach((p,k)=>send(p,{t:'result',teamRank:rankOf[p.team]||0,teams:st.length,me:k+1,of:ind.length,val:ivl(p)}));
   show('hRes');
- },700);
+ },1200);
 }
 $('#rAgain').onclick=()=>hStart(H.game);
 $('#rLobby').onclick=()=>{H.phase='lobby';bcast({t:'lobby'});show('hLobby');renderLobby()};
@@ -387,7 +389,7 @@ async function connect(){
  C.busy=true;$('#jGo').disabled=true;const msg=$('#jMsg');
  if(typeof mqtt==='undefined'){msg.textContent='연결 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';C.busy=false;$('#jGo').disabled=false;return}
  if(C.c){try{C.c.end(true)}catch(e){}C.c=null}
- const qb=qs.get('b'),order=qb!=null&&BROKERS[+qb]&&qs.get('join')===C.code?[+qb]:BROKERS.map((_,i)=>i);
+ const qb=qs.get('b'),all=BROKERS.map((_,i)=>i),order=qb!=null&&BROKERS[+qb]&&qs.get('join')===C.code?[+qb,...all.filter(i=>i!==+qb)]:all;
  let c=null,anyConn=false,first=null;
  for(const i of order){
   msg.textContent='큰 화면 찾는 중… ('+(order.indexOf(i)+1)+'/'+order.length+')';
@@ -438,7 +440,7 @@ const every=(f,ms)=>R.timers.push(setInterval(f,ms));
 function on(el,ev,f){el.addEventListener(ev,f,{passive:false});R.offs.push(()=>el.removeEventListener(ev,f))}
 function loop(f){let last=performance.now();const s=t=>{const dt=Math.min(.05,(t-last)/1000);last=t;if(f(dt,t)!==false)R.raf=requestAnimationFrame(s)};R.raf=requestAnimationFrame(s)}
 function stopGame(){R.timers.forEach(clearInterval);R.timers=[];cancelAnimationFrame(R.raf);R.offs.forEach(f=>f());R.offs=[];M.fn=null;$('#pPlay').classList.remove('on')}
-function report(v,force){R.v=v;const t=performance.now();if(force||t-R.last>250){R.last=t;psend({t:'p',v})}}
+function report(v,force){R.v=v;const t=performance.now();clearTimeout(R.pend);if(force||t-R.last>250){R.last=t;psend({t:'p',v})}else R.pend=setTimeout(()=>{R.last=performance.now();psend({t:'p',v:R.v})},260-(t-R.last))}
 function done(s){if(R.ended)return;R.ended=true;psend({t:'p',v:R.v});psend({t:'done',s});vib([60,40,120])}
 const stage=$('#pPlay');
 function arm(g,inMs,seed){

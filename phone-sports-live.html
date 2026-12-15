@@ -217,7 +217,7 @@ const GAMES={
  react:{name:'반응속도 대결',how:'반응 · 5판 팀 평균',dur:26,type:'react',unit:'ms'}
 };
 const qs=new URLSearchParams(location.search);
-const BROKERS=qs.get('broker')?[qs.get('broker')]:['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const BROKERS=qs.get('broker')?[qs.get('broker')]:['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'];
 const PFX='phonesports-live-26/';
 const T=code=>PFX+code+'/';
 const rid=()=>Math.random().toString(36).slice(2,10);
@@ -245,14 +245,13 @@ async function startHost(){
  $('#hCode').textContent=H.code;$('#hStatus').textContent='연결 준비 중…';renderLobby();
  if(typeof mqtt==='undefined'){$('#hStatus').textContent='연결 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';return}
  let c=null;
- for(let i=0;i<BROKERS.length&&!c;i++){try{c=await mconnect(i,{clientId:'h'+H.code+rid(),will:{topic:T(H.code)+'room',payload:'',retain:true,qos:1}});H.b=i}catch(e){}}
+ for(let i=0;i<BROKERS.length&&!c;i++){try{c=await mconnect(i,{clientId:'h'+H.code+rid()});H.b=i}catch(e){}}
  if(!c){$('#hStatus').textContent='중계 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';return}
  H.c=c;
- const ready=()=>{c.subscribe(T(H.code)+'s',{qos:1});c.publish(T(H.code)+'room',JSON.stringify({t:'room',at:Date.now()}),{retain:true,qos:1});$('#hStatus').textContent='참가자를 기다리는 중'};
+ const ready=()=>{c.subscribe(T(H.code)+'s',{qos:1},err=>{$('#hStatus').textContent=err?'구독 실패 — 새로고침해 주세요':'참가자를 기다리는 중'})};
  ready();c.on('connect',ready);
  c.on('offline',()=>{$('#hStatus').textContent='인터넷 연결이 끊겨 다시 연결 중…'});
  c.on('message',(tp,p)=>{const d=jparse(p);if(d)hData(d)});
- addEventListener('pagehide',()=>{try{c.publish(T(H.code)+'room','',{retain:true,qos:0})}catch(e){}});
  clearInterval(H.hb);H.hb=setInterval(()=>{let ch=false;const now=Date.now();for(const pl of H.players.values()){const on=now-pl.seen<10000;if(on!==pl.online){pl.online=on;ch=true}}if(ch&&H.phase==='lobby')renderLobby()},2000);
  drawQR();
 }
@@ -375,30 +374,35 @@ $('#jGo').onclick=()=>{
  C.code=code;C.name=name;try{localStorage.setItem('psl.name',name)}catch(e){}
  connect();
 };
-function hasRoom(c,code){return new Promise(res=>{let ok=false;const tp=T(code)+'room';
- const h=(t,p)=>{if(t===tp&&p&&p.length){ok=true;res(true)}};c.on('message',h);c.subscribe(tp,{qos:1});
- setTimeout(()=>{c.removeListener('message',h);c.unsubscribe(tp);if(!ok)res(false)},3500)})}
+function handshake(c,code){return new Promise(res=>{
+ const tp=T(code)+'c/'+C.id;let fin=false,tries=0,iv=null;
+ const end=v=>{if(fin)return;fin=true;clearInterval(iv);clearTimeout(to);c.removeListener('message',h);res(v)};
+ const h=(t,p)=>{if(t!==tp)return;const d=jparse(p);if(d&&d.t==='team')end(d)};
+ const hello=()=>{tries++;c.publish(T(code)+'s',JSON.stringify({from:C.id,t:'hello',name:C.name,team:C.joined?C.team:undefined}),{qos:1})};
+ const to=setTimeout(()=>end(null),7000);
+ c.on('message',h);
+ c.subscribe(tp,{qos:1},err=>{if(err){end(null);return}hello();iv=setInterval(()=>{if(tries<4)hello()},1600)});
+})}
 async function connect(){
  C.busy=true;$('#jGo').disabled=true;const msg=$('#jMsg');
  if(typeof mqtt==='undefined'){msg.textContent='연결 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.';C.busy=false;$('#jGo').disabled=false;return}
  if(C.c){try{C.c.end(true)}catch(e){}C.c=null}
  const qb=qs.get('b'),order=qb!=null&&BROKERS[+qb]&&qs.get('join')===C.code?[+qb]:BROKERS.map((_,i)=>i);
- let c=null,anyConn=false;
+ let c=null,anyConn=false,first=null;
  for(const i of order){
-  msg.textContent='연결 중… ('+(order.indexOf(i)+1)+'/'+order.length+')';
+  msg.textContent='큰 화면 찾는 중… ('+(order.indexOf(i)+1)+'/'+order.length+')';
   try{const x=await mconnect(i,{clientId:'p'+C.id+rid(),will:{topic:T(C.code)+'s',payload:JSON.stringify({from:C.id,t:'bye'}),qos:0}});anyConn=true;
-   if(await hasRoom(x,C.code)){c=x;break}try{x.end(true)}catch(e){}}catch(e){}
+   first=await handshake(x,C.code);if(first){c=x;break}try{x.end(true)}catch(e){}}catch(e){}
  }
  C.busy=false;$('#jGo').disabled=false;
- if(!c){msg.textContent=anyConn?'그 방 코드를 찾을 수 없어요. 큰 화면의 코드를 확인하세요.':'중계 서버에 연결하지 못했어요. 와이파이를 끄고 데이터로, 또는 반대로 바꿔서 다시 해보세요.';return}
- C.c=c;msg.textContent='큰 화면에 입장 신호를 보내는 중…';
- c.subscribe([T(C.code)+'h',T(C.code)+'c/'+C.id],{qos:1});
- c.on('message',(tp,p)=>{if(tp.endsWith('/room'))return;const d=jparse(p);if(d)pData(d)});
+ if(!c){msg.textContent=anyConn?'큰 화면을 찾지 못했어요. 코드가 맞는지, 큰 화면이 “참가자를 기다리는 중”인지 확인하고 다시 눌러주세요.':'중계 서버에 연결하지 못했어요. 와이파이를 끄고 데이터로, 또는 반대로 바꿔서 다시 해보세요.';return}
+ C.c=c;
+ c.subscribe(T(C.code)+'h',{qos:1});
+ c.on('message',(tp,p)=>{const d=jparse(p);if(d)pData(d)});
  const hello=()=>psend({t:'hello',name:C.name,team:C.joined?C.team:undefined});
  c.on('connect',()=>{$('#wConn').textContent='';hello()});
  c.on('offline',()=>{$('#wConn').textContent='연결이 끊겼어요. 다시 연결 중…'});
- hello();
- C.helloT=setTimeout(()=>{if(!C.joined)msg.textContent='큰 화면이 응답하지 않아요. 큰 화면을 새로고침하지 않았는지, 코드가 맞는지 확인하세요.'},7000);
+ pData(first);
  clearInterval(C.hb);C.hb=setInterval(()=>psend({t:'hb'}),3000);
 }
 function psend(m){try{C.c&&C.c.connected&&C.c.publish(T(C.code)+'s',JSON.stringify(Object.assign({from:C.id},m)),{qos:m.t==='p'||m.t==='hb'?0:1})}catch(e){}}
